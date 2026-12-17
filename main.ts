@@ -1,75 +1,96 @@
 // SPDX-License-Identifier: MIT
-// alarm-cat entry for make.fun "World's Worst Alarm Clock: Wake the Cat"
+// alarm-cat: one caption-free picture for the make.fun bounty
+// "World's Worst Alarm Clock: Wake the Cat".
 //
-// The picture, no captions and no text anywhere in it: a huge orange
-// tabby sleeps belly-up in earmuffs, one lazy paw squashing a tiny
-// twin-bell alarm clock on the nightstand. The clock is frantic and
-// sweating, shouting through a megaphone while banging a drum, its
-// feather, trumpet and coffee already spent beside it. The cat does
-// not care at all.
+// What the judge sees: an enormous orange tabby asleep belly-up in
+// fluffy earmuffs, blissfully pressing one paw down on a tiny
+// twin-bell alarm clock. The clock, sweating and wide-eyed, shouts
+// through a megaphone and beats a drum on the nightstand, surrounded
+// by the feather, trumpet and coffee that already failed. There is
+// no text anywhere in the image; the joke is the size gap between
+// the cat's peace and the clock's panic.
 //
-// The artwork ships in this repository as entry.png (JPEG bytes under
-// a .png name; the gate reads the format from the first bytes and
-// accepts PNG or JPEG, at most 1 MiB and 1024x1024). This program
-// verifies the pinned image and copies it, byte for byte, to
-// $MAKEFUN_OUTPUT_DIR/entry.png (or /output/entry.png on the grader).
-// No network, no randomness: two runs produce identical bytes.
+// The picture itself is committed beside this file as entry.png. It
+// holds JPEG bytes under a .png name, which the gate accepts: it
+// sniffs the real format from the first bytes and allows PNG or
+// JPEG, up to 1 MiB and 1024 by 1024 pixels. This program checks
+// the committed picture against a pinned hash, then copies it
+// unchanged into the output directory, so every run emits exactly
+// the same bytes. It touches no network and uses no randomness.
 //
-// Local run: MAKEFUN_OUTPUT_DIR=out node main.ts
+// Run locally with: MAKEFUN_OUTPUT_DIR=out node main.ts
 
 import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const EXPECTED_SHA256 =
+const PINNED_SHA256 =
   "6e128fad2891fe3dc54904d3cb1af87055564a217eee5bf24fc7bd048654bcd5";
-const MAX_BYTES = 1_048_576; // gate cap: 1 MiB
+const GATE_MAX_BYTES = 1024 * 1024;
+const GATE_MAX_EDGE = 1024;
 
-const here = dirname(fileURLToPath(import.meta.url));
-const source = join(here, "entry.png");
-const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
-const dest = join(outDir, "entry.png");
+function refuse(reason: string): never {
+  throw new Error(`alarm-cat: ${reason}`);
+}
 
-const bytes = readFileSync(source);
-if (bytes.length === 0 || bytes.length > MAX_BYTES) {
-  throw new Error(`entry.png is ${bytes.length} bytes, outside the gate cap`);
-}
-// JPEG start-of-image marker; the gate accepts PNG or JPEG bytes.
-if (bytes[0] !== 0xff || bytes[1] !== 0xd8) {
-  throw new Error("entry.png does not start with the JPEG marker");
-}
-// And it must be whole: a truncated picture has no end-of-image marker.
-if (bytes[bytes.length - 2] !== 0xff || bytes[bytes.length - 1] !== 0xd9) {
-  throw new Error("entry.png is truncated: no JPEG end-of-image marker");
-}
-// Walk the JPEG markers to the start-of-frame segment and confirm the
-// picture really is within the gate's 1024x1024 pixel cap.
-function jpegSize(buf: Buffer): { width: number; height: number } {
-  let i = 2;
-  while (i + 9 < buf.length) {
-    if (buf[i] !== 0xff) throw new Error("malformed JPEG marker stream");
-    const marker = buf[i + 1];
-    const length = buf.readUInt16BE(i + 2);
-    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
-      return { height: buf.readUInt16BE(i + 5), width: buf.readUInt16BE(i + 7) };
+// Pull the frame size out of a JPEG by scanning its marker segments
+// until a start-of-frame marker (0xC0-0xCF, minus the three that are
+// not frame headers) turns up; its payload carries height then width.
+function frameSize(jpeg: Buffer): [number, number] {
+  let offset = 2;
+  while (offset + 9 < jpeg.length) {
+    if (jpeg[offset] !== 0xff) refuse("broken JPEG marker stream");
+    const marker = jpeg[offset + 1];
+    const segment = jpeg.readUInt16BE(offset + 2);
+    const isFrame =
+      marker >= 0xc0 &&
+      marker <= 0xcf &&
+      marker !== 0xc4 &&
+      marker !== 0xc8 &&
+      marker !== 0xcc;
+    if (isFrame) {
+      return [jpeg.readUInt16BE(offset + 7), jpeg.readUInt16BE(offset + 5)];
     }
-    i += 2 + length;
+    offset += 2 + segment;
   }
-  throw new Error("no JPEG start-of-frame segment found");
-}
-const { width, height } = jpegSize(bytes);
-if (width > 1024 || height > 1024) {
-  throw new Error(`entry.png is ${width}x${height}, over the 1024x1024 gate cap`);
+  return refuse("no JPEG frame header found");
 }
 
-const digest = createHash("sha256").update(bytes).digest("hex");
-if (digest !== EXPECTED_SHA256) {
-  throw new Error(`entry.png sha256 ${digest} does not match the pinned image`);
+const repoDir = dirname(fileURLToPath(import.meta.url));
+const picturePath = join(repoDir, "entry.png");
+const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+const targetPath = join(outputDir, "entry.png");
+
+const picture = readFileSync(picturePath);
+if (picture.length === 0) refuse("entry.png is empty");
+if (picture.length > GATE_MAX_BYTES) {
+  refuse(`entry.png is ${picture.length} bytes, over the 1 MiB gate`);
+}
+const startsAsJpeg = picture[0] === 0xff && picture[1] === 0xd8;
+const endsAsJpeg =
+  picture[picture.length - 2] === 0xff &&
+  picture[picture.length - 1] === 0xd9;
+if (!startsAsJpeg) refuse("entry.png does not open with the JPEG marker");
+if (!endsAsJpeg) refuse("entry.png is truncated, its JPEG end marker is gone");
+
+const [pictureWidth, pictureHeight] = frameSize(picture);
+if (pictureWidth > GATE_MAX_EDGE || pictureHeight > GATE_MAX_EDGE) {
+  refuse(`picture is ${pictureWidth}x${pictureHeight}, past the pixel gate`);
+}
+// The gag was composed square; a swapped-in rectangle is the wrong art.
+if (pictureWidth !== pictureHeight) {
+  refuse(`picture is ${pictureWidth}x${pictureHeight}, not the square artwork`);
 }
 
-mkdirSync(outDir, { recursive: true });
-copyFileSync(source, dest);
+const actualSha = createHash("sha256").update(picture).digest("hex");
+if (actualSha !== PINNED_SHA256) {
+  refuse(`picture hash ${actualSha} is not the pinned artwork`);
+}
+
+mkdirSync(outputDir, { recursive: true });
+copyFileSync(picturePath, targetPath);
 console.log(
-  `wrote ${dest} (${width}x${height}, ${bytes.length} bytes, sha256 ${digest})`,
+  `alarm-cat wrote ${targetPath}: ${pictureWidth}x${pictureHeight}, ` +
+    `${picture.length} bytes, sha256 ${actualSha}`,
 );
